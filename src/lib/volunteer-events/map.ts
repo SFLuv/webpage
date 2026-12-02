@@ -202,6 +202,7 @@ export function mapEvent(raw: ApiVolunteerEvent): VolunteerEvent | null {
     signup: mapSignup(raw),
     status: raw.status ?? "scheduled",
     // mapLocation already returns null when there is nothing worth rendering.
-    location
+    location,
+    waivers: (raw.waivers ?? []).filter((waiver) => waiver?.form_id && waiver.title)
   };
 }

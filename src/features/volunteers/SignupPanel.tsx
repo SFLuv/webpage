@@ -107,6 +107,7 @@ export function SignupPanel({ event }: { event: VolunteerEvent }) {
           eventId={event.id}
           eventTitle={event.title}
           spotsRemaining={event.spotsRemaining}
+          hasWaivers={event.waivers.length > 0}
         />
         <AddToCalendar event={event} />
       </Panel>
