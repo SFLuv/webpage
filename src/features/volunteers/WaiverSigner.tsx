@@ -105,12 +105,8 @@ export function WaiverSigner({
       </h3>
       {waiver.summary ? <p className="mt-1 text-sm text-ink-muted">{waiver.summary}</p> : null}
 
-      {/* Scrolls inside the panel so a long waiver doesn't bury the signup button. */}
-      <div
-        className="mt-3 max-h-72 overflow-y-auto rounded-md border border-line bg-surface-muted/40 px-3 py-1 text-sm"
-        tabIndex={0}
-        aria-label={`Text of ${waiver.title}`}
-      >
+      {/* Full length: the dialog or page around it scrolls, so nothing scrolls twice. */}
+      <div className="mt-3 rounded-md border border-line bg-surface-muted/40 px-3 py-1 text-sm">
         <FormBody body={waiver.body} choices={choiceGroup} />
       </div>
       {!waiver.body.includes(CHOICES_TOKEN) ? choiceGroup : null}
