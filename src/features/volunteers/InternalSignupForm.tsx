@@ -1,15 +1,19 @@
 "use client";
 
-import { useId, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { Checkbox, Field, TextInput } from "@/components/ui/Field";
 import { StatusMessage, type Status } from "@/components/ui/StatusMessage";
 import { useEventSpots } from "./EventSpotsContext";
+import { WaiverList, type WaiverListHandle } from "./WaiverSigner";
+import type { EventWaiver } from "@/lib/volunteer-events/waivers";
 
 type InternalSignupFormProps = {
   eventId: string;
   eventTitle: string;
   spotsRemaining: number | null;
+  /** Whether the event has waivers to sign. Their text is loaded fresh here. */
+  hasWaivers?: boolean;
 };
 
 const FAILURE_MESSAGES: Record<string, string> = {
@@ -19,7 +23,9 @@ const FAILURE_MESSAGES: Record<string, string> = {
   not_internal: "Signups for this event are handled elsewhere. Please use the signup link.",
   rate_limited: "Too many attempts. Please wait a moment and try again.",
   validation_error: "Please check the details above and try again.",
-  not_found: "This event is no longer available."
+  not_found: "This event is no longer available.",
+  waivers_required: "Please sign the waiver before signing up.",
+  waiver_updated: "A waiver was just updated. We've loaded the new wording; please review it and sign again."
 };
 
 /**
@@ -29,8 +35,37 @@ const FAILURE_MESSAGES: Record<string, string> = {
  * backend host stays private and rate limiting happens before the request
  * leaves our infrastructure.
  */
-export function InternalSignupForm({ eventId, eventTitle, spotsRemaining }: InternalSignupFormProps) {
+export function InternalSignupForm({ eventId, eventTitle, spotsRemaining, hasWaivers = false }: InternalSignupFormProps) {
   const id = useId();
+  const waiverList = useRef<WaiverListHandle>(null);
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  /*
+   * Loaded in the browser, never from the cached page: the backend refuses a
+   * signature on an older wording, so the text shown has to be the current one.
+   * Anonymous signups always sign every waiver; nothing here can prove who
+   * already has.
+   */
+  const [waivers, setWaivers] = useState<EventWaiver[]>([]);
+  const [waiverState, setWaiverState] = useState<"idle" | "loading" | "ready" | "error">(hasWaivers ? "loading" : "idle");
+
+  const loadWaivers = useCallback(async () => {
+    if (!hasWaivers) return;
+    setWaiverState("loading");
+    try {
+      const response = await fetch(`/api/volunteer-events/${encodeURIComponent(eventId)}/waivers`, { cache: "no-store" });
+      if (!response.ok) throw new Error("waivers");
+      const payload = (await response.json()) as { waivers?: EventWaiver[] };
+      setWaivers(payload.waivers ?? []);
+      setWaiverState("ready");
+    } catch {
+      setWaiverState("error");
+    }
+  }, [eventId, hasWaivers]);
+
+  useEffect(() => {
+    void loadWaivers();
+  }, [loadWaivers]);
   const { setSpotsRemaining } = useEventSpots(spotsRemaining);
   const fieldId = (name: string) => `${id}-${name}`;
 
@@ -46,6 +81,21 @@ export function InternalSignupForm({ eventId, eventTitle, spotsRemaining }: Inte
     const form = event.currentTarget;
     const data = new FormData(form);
 
+    let waiverSignatures: unknown[] | undefined;
+    if (hasWaivers) {
+      if (waiverState !== "ready") {
+        setStatus({ tone: "error", message: "The waiver hasn't loaded yet. Please wait a moment, or reload the page." });
+        return;
+      }
+      const name = `${firstName.trim()} ${lastName.trim()}`.trim();
+      const collected = waiverList.current?.collect(name) ?? { signatures: [] };
+      if ("error" in collected) {
+        setStatus({ tone: "error", message: collected.error });
+        return;
+      }
+      waiverSignatures = collected.signatures;
+    }
+
     setSubmitting(true);
     setStatus({ tone: "neutral", message: "Signing you up…" });
 
@@ -59,6 +109,7 @@ export function InternalSignupForm({ eventId, eventTitle, spotsRemaining }: Inte
           last_name: String(data.get("last_name") ?? "").trim(),
           email: String(data.get("email") ?? "").trim(),
           volunteer_list_opt_in: data.get("volunteer_list_opt_in") === "on",
+          ...(waiverSignatures ? { waiver_signatures: waiverSignatures } : {}),
           // Honeypot: bots fill every field, people never see this one.
           company: String(data.get("company") ?? "")
         })
@@ -68,6 +119,7 @@ export function InternalSignupForm({ eventId, eventTitle, spotsRemaining }: Inte
         const payload = await response.json().catch(() => null);
         form.reset();
         setDone(true);
+        const signedCount = Number(payload?.waivers_signed ?? 0);
         /*
          * The spot is confirmed immediately; the mailing-list subscription is
          * double opt-in and activates only when they click the confirmation
@@ -97,7 +149,8 @@ export function InternalSignupForm({ eventId, eventTitle, spotsRemaining }: Inte
           tone: "success",
           message:
             state === "pending_confirmation"
-              ? `Your spot at ${eventTitle} is held. Check your email and click the link to confirm it.`
+              ? `Your spot at ${eventTitle} is held. Check your email and click the link to confirm it.` +
+                (signedCount > 0 ? " The email also has a copy of what you signed." : "")
               : `Your spot at ${eventTitle} is confirmed. We've emailed you the details, including a link to cancel if your plans change.`
         });
         return;
@@ -105,6 +158,14 @@ export function InternalSignupForm({ eventId, eventTitle, spotsRemaining }: Inte
 
       const body = await response.json().catch(() => null);
       const reason = body?.reason ?? body?.error ?? "";
+
+      // New wording, or a waiver we didn't know about: show what is current.
+      if (reason === "waiver_updated" || reason === "waivers_required") void loadWaivers();
+      // The backend names exactly what was wrong with a signature.
+      if (reason === "waiver_invalid" && typeof body?.message === "string") {
+        setStatus({ tone: "error", message: body.message });
+        return;
+      }
 
       setStatus({
         tone: "error",
@@ -168,6 +229,8 @@ export function InternalSignupForm({ eventId, eventTitle, spotsRemaining }: Inte
             type="text"
             autoComplete="given-name"
             required
+            value={firstName}
+            onChange={(e) => setFirstName(e.target.value)}
           />
         </Field>
 
@@ -178,6 +241,8 @@ export function InternalSignupForm({ eventId, eventTitle, spotsRemaining }: Inte
             type="text"
             autoComplete="family-name"
             required
+            value={lastName}
+            onChange={(e) => setLastName(e.target.value)}
           />
         </Field>
       </div>
@@ -185,6 +250,21 @@ export function InternalSignupForm({ eventId, eventTitle, spotsRemaining }: Inte
       <Field label="Email" htmlFor={fieldId("email")} required>
         <TextInput id={fieldId("email")} name="email" type="email" autoComplete="email" required />
       </Field>
+
+      {hasWaivers && waiverState === "loading" ? (
+        <p className="mb-4 text-sm text-ink-subtle">Loading the waiver…</p>
+      ) : null}
+      {hasWaivers && waiverState === "error" ? (
+        <p className="mb-4 text-sm text-danger">
+          We couldn&rsquo;t load the waiver for this event.{" "}
+          <button type="button" className="underline" onClick={() => void loadWaivers()}>
+            Try again
+          </button>
+        </p>
+      ) : null}
+      {hasWaivers && waiverState === "ready" ? (
+        <WaiverList ref={waiverList} waivers={waivers} signerName={`${firstName} ${lastName}`.trim()} />
+      ) : null}
 
       {/*
         Wording deliberately avoids starting with "Email" — the accessible name

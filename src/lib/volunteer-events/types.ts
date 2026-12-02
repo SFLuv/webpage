@@ -72,7 +72,11 @@ export type ApiVolunteerEvent = {
   };
   status?: ApiEventStatus;
   location?: ApiLocation | null;
+  /** Waivers to sign as part of signing up (SFLuv-hosted internal signups). */
+  waivers?: ApiEventWaiverRef[];
 };
+
+export type ApiEventWaiverRef = { form_id: string; slug: string; title: string };
 
 export type ApiEventListResponse = {
   events?: ApiVolunteerEvent[];
@@ -137,6 +141,8 @@ export type VolunteerEvent = {
   signup: EventSignup;
   status: ApiEventStatus;
   location: EventLocation | null;
+  /** Waivers a volunteer signs as part of signing up. Empty for most events. */
+  waivers: ApiEventWaiverRef[];
 };
 
 export type EventListResult = {

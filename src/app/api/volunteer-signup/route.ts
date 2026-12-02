@@ -13,6 +13,7 @@ import { NextResponse } from "next/server";
  */
 
 import { API_BASE_URL, PROXY_KEY, usingStubs } from "@/lib/volunteer-events/config";
+import { MAX_SIGNUP_BODY_BYTES, pickWaiverSignatures } from "@/lib/volunteer-events/waivers";
 
 const WINDOW_MS = 60_000;
 const MAX_PER_WINDOW = 5;
@@ -44,6 +45,11 @@ function clientKey(request: Request) {
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function POST(request: Request) {
+  // Waiver signatures make a signup larger than a few fields.
+  if (Number(request.headers.get("content-length") ?? 0) > MAX_SIGNUP_BODY_BYTES) {
+    return NextResponse.json({ reason: "validation_error", message: "That signup was too large to send." }, { status: 413 });
+  }
+
   let body: Record<string, unknown>;
 
   try {
@@ -106,13 +112,18 @@ export async function POST(request: Request) {
            * trusts this header from known proxy sources.
            */
           "X-Forwarded-For": clientKey(request),
+          "User-Agent": request.headers.get("user-agent") ?? "",
           ...(PROXY_KEY ? { "X-SFLUV-Proxy-Key": PROXY_KEY } : {})
         },
         body: JSON.stringify({
           first_name: firstName,
           last_name: lastName,
           email,
-          volunteer_list_opt_in: body.volunteer_list_opt_in === true
+          volunteer_list_opt_in: body.volunteer_list_opt_in === true,
+          // Only sent when the event has waivers; the backend checks them in full.
+          ...(Array.isArray(body.waiver_signatures)
+            ? { waiver_signatures: pickWaiverSignatures(body.waiver_signatures) }
+            : {}),
         }),
         cache: "no-store"
       }
